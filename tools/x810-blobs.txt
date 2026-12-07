@@ -1,0 +1,11 @@
+# Files in vendor/samsung/sm8550-common that must come from SM-X810 firmware
+# X810XXS6EZI2 instead of the upstream X710 set. The blob_fixups for them are
+# defined in device/samsung/sm8550-common/extract-files.py.
+vendor/bin/hw/android.hardware.security.keymint-service-qti
+vendor/bin/hermesd
+vendor/bin/spdaemon
+vendor/lib64/hw/gatekeeper.mdfpp.so
+vendor/lib64/libhermes.so
+vendor/lib64/libhwvault.so
+vendor/lib64/libskeymint10device.so
+vendor/lib64/libskeymint_cli.so

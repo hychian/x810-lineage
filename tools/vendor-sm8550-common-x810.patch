@@ -1,0 +1,28 @@
+diff --git a/Android.bp b/Android.bp
+index b5b220e..b4a5025 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -11653,6 +11653,7 @@ cc_prebuilt_library_shared {
+                 "libcutils",
+                 "libutils",
+                 "libbase",
++                "libbase_shim",
+                 "libhidlbase",
+                 "libbinder_ndk",
+                 "libskeymint_cli",
+@@ -11691,6 +11692,7 @@ cc_prebuilt_library_shared {
+                 "android.hardware.security.rkp-V3-ndk",
+                 "liblog",
+                 "libbase",
++                "libbase_shim",
+                 "libcutils",
+                 "libutils",
+                 "android.hardware.keymaster@4.0",
+@@ -17834,7 +17836,6 @@ cc_prebuilt_binary {
+                 "libspcom",
+                 "libhwvault",
+                 "libshctrl",
+-                "libese-grdg",
+                 "vendor.samsung.hardware.security.hermes-V1-ndk",
+                 "vendor.samsung.hardware.security.drk-V1-ndk",
+                 "android.hardware.weaver@1.0",

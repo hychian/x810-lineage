@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  LineageOS 23.2 for the Samsung Galaxy Tab S9+ Wi-Fi (SM-X810, gts9pwifi).
+
+  vendor/samsung/sm8550-common (proprietary blobs) is not hosted here.
+  Generate it from stock firmware X810XXS6EZI2 with
+  device/samsung/sm8550-common/extract-files.py (see README.md).
+-->
+<manifest>
+    <remote name="x810" fetch="https://github.com/hychian/" />
+    <remote name="sstab" fetch="https://github.com/samsung-sm8550-tab/" />
+    <remote name="github" fetch="https://github.com/" />
+
+    <project path="device/samsung/gts9pwifi" name="android_device_samsung_gts9pwifi" remote="x810" revision="main" />
+    <project path="device/samsung/sm8550-common" name="android_device_samsung_sm8550-common" remote="x810" revision="main" />
+    <project path="kernel/samsung/sm8550" name="android_kernel_samsung_sm8550" remote="x810" revision="main" clone-depth="1" />
+    <project path="kernel/samsung/sm8550-modules" name="android_kernel_samsung_sm8550-modules" remote="x810" revision="main" clone-depth="1" />
+    <project path="kernel/samsung/sm8550-devicetrees" name="android_kernel_samsung_sm8550-devicetrees" remote="x810" revision="main" clone-depth="1" />
+
+    <project path="hardware/samsung" name="android_hardware_samsung" remote="sstab" revision="lineage-23.2" />
+    <project path="device/samsung_slsi/sepolicy" name="LineageOS/android_device_samsung_slsi_sepolicy" remote="github" revision="lineage-23.2" />
+    <project path="packages/apps/SamsungParts" name="SamsungParts" remote="sstab" revision="main" />
+</manifest>

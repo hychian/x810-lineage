@@ -1,19 +1,23 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: hychian <hychian@users.noreply.github.com>
-Date: Tue, 08 Dec 2026 14:57:40 +0000
-Subject: [PATCH] SystemUI: udfps: Darken the dim layer while pressing the sensor
- on AOD
+Date: Tue, 08 Dec 2026 15:00:26 +0000
+Subject: [PATCH] SystemUI: udfps: Fix full-screen HBM flashes on AOD
 
-On Samsung optical UDFPS a finger on the sensor switches the whole panel
-to HBM (finger mask). The framework dim layer is hidden on AOD because the
-shade is not touchable, so the whole AOD screen lit up while the finger
-was down. Show the dim layer at a fixed 0.9 alpha until the finger is
-lifted, leaving some light for the optical sensor.
+On Samsung optical UDFPS the framework dim layer carries the finger mask
+z-order, so the whole panel switches to HBM whenever it is visible.
+
+- Pressing the sensor on AOD lit up the whole screen: the dim layer is
+  hidden there because the shade is not touchable. Show it at a fixed 0.9
+  alpha until the finger is lifted, leaving some light for the sensor.
+- Going to sleep flashed the AOD screen at HBM for about a second: the
+  brightness mirror listener made the dim layer visible when it was
+  attached, and shade touchability lags behind the sleep transition. Only
+  show the dim layer on keyguard while awake and the shade is touchable.
 ---
- .../systemui/biometrics/UdfpsController.java       |  4 ++
- .../systemui/biometrics/UdfpsControllerOverlay.kt  | 10 +++++
- .../com/android/systemui/biometrics/UdfpsHelper.kt | 51 ++++++++++++++++++++++
- 3 files changed, 65 insertions(+)
+ .../systemui/biometrics/UdfpsController.java       |  4 +
+ .../systemui/biometrics/UdfpsControllerOverlay.kt  | 12 ++-
+ .../com/android/systemui/biometrics/UdfpsHelper.kt | 92 ++++++++++++++++++++--
+ 3 files changed, 100 insertions(+), 8 deletions(-)
 
 diff --git a/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsController.java b/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsController.java
 index c906e6594..e4532c75e 100644
@@ -38,9 +42,18 @@ index c906e6594..e4532c75e 100644
                  for (Callback cb : mCallbacks) {
                      cb.onFingerUp();
 diff --git a/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsControllerOverlay.kt b/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsControllerOverlay.kt
-index a80a96dc5..bd8bfd39e 100644
+index a80a96dc5..c1069db8e 100644
 --- a/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsControllerOverlay.kt
 +++ b/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsControllerOverlay.kt
+@@ -126,7 +126,7 @@ constructor(
+ 
+     private val udfpsHelper: UdfpsHelper? = if (useFrameworkDimming) {
+         UdfpsHelper(context, windowManager, shadeInteractor, requestReason,
+-                brightnessMirrorShowingInteractor)
++                brightnessMirrorShowingInteractor, powerInteractor.isAwake)
+     } else {
+         null
+     }
 @@ -336,6 +336,16 @@ constructor(
          return wasShowing
      }
@@ -59,10 +72,15 @@ index a80a96dc5..bd8bfd39e 100644
      fun cancel() {
          try {
 diff --git a/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsHelper.kt b/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsHelper.kt
-index e670fe7d7..5e8d60770 100644
+index e670fe7d7..33578d633 100644
 --- a/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsHelper.kt
 +++ b/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsHelper.kt
-@@ -40,6 +40,9 @@ import kotlinx.coroutines.launch
+@@ -36,10 +36,14 @@ import com.android.systemui.settings.brightness.domain.interactor.BrightnessMirr
+ import com.android.systemui.shade.domain.interactor.ShadeInteractor
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Job
++import kotlinx.coroutines.flow.Flow
+ import kotlinx.coroutines.launch
  
  private const val TAG = "UdfpsHelper"
  
@@ -72,19 +90,31 @@ index e670fe7d7..5e8d60770 100644
  /**
   * Facilitates implementations that use GHBM where dim layer
   * and pressed icon aren't controlled by kernel
-@@ -59,6 +62,11 @@ class UdfpsHelper(
+@@ -51,6 +55,7 @@ class UdfpsHelper(
+     private val shadeInteractor: ShadeInteractor,
+     @RequestReason val requestReason: Int,
+     private val brightnessMirrorShowingInteractor: BrightnessMirrorShowingInteractor,
++    private val isAwake: Flow<Boolean>,
+     private var view: View = View(context).apply {
+         setBackgroundColor(Color.BLACK)
+         visibility = View.GONE
+@@ -59,6 +64,15 @@ class UdfpsHelper(
      private val displayManager = context.getSystemService(DisplayManager::class.java)!!
      private val isKeyguard = requestReason == REASON_AUTH_KEYGUARD
  
 +    // Last value of ShadeInteractor.isShadeTouchable (false while on AOD).
 +    private var shadeTouchable = false
++    // Last value of PowerInteractor.isAwake (false as soon as the device starts going to sleep).
++    private var awake = false
++    // Last value of BrightnessMirrorShowingInteractor.isShowing.
++    private var mirrorShowing = false
 +    // True while a finger is on the sensor and the dim layer is forced on AOD.
 +    private var aodPressed = false
 +
      private val currentBrightness: Float get() =
          displayManager.getBrightness(Display.DEFAULT_DISPLAY)
      private val minBrightness: Float = context.resources
-@@ -149,6 +157,9 @@ class UdfpsHelper(
+@@ -149,6 +163,9 @@ class UdfpsHelper(
      // While it's possible to operate with floats, the dimming array was made by referencing
      // brightness_alpha_lut array from the kernel. This provides a comparable array.
      private fun brightnessToAlpha() {
@@ -94,7 +124,7 @@ index e670fe7d7..5e8d60770 100644
          val adjustedBrightness =
              (currentBrightness.coerceIn(minBrightness, maxBrightness) * maxPanelBrightness).toInt()
  
-@@ -174,6 +185,7 @@ class UdfpsHelper(
+@@ -174,6 +191,7 @@ class UdfpsHelper(
      }
  
      fun removeDimLayer() {
@@ -102,7 +132,15 @@ index e670fe7d7..5e8d60770 100644
          windowManager.removeView(view)
          displayManager.unregisterDisplayListener(displayListener)
      }
-@@ -194,6 +206,43 @@ class UdfpsHelper(
+@@ -185,6 +203,7 @@ class UdfpsHelper(
+ 
+                 if (isKeyguard) {
+                     listenForShadeTouchability(this)
++                    listenForWakefulness(this)
+                 }
+             }
+         }
+@@ -194,10 +213,64 @@ class UdfpsHelper(
          }
      }
  
@@ -127,12 +165,28 @@ index e670fe7d7..5e8d60770 100644
 +        if (!aodPressed) return
 +
 +        aodPressed = false
-+        view.isVisible = shadeTouchable
-+        if (view.isVisible) {
++        // Re-evaluate from hidden so the alpha goes back to the brightness-based value.
++        view.isVisible = false
++        updateVisibility()
++        updateLayout()
++    }
++
++    /**
++     * The dim layer carries the finger mask z-order, so the panel goes to global HBM whenever
++     * it is visible. On keyguard only show it while awake: shade touchability lags behind
++     * when going to sleep, which flashed the whole AOD screen at HBM for about a second.
++     */
++    private fun updateVisibility() {
++        if (aodPressed) return
++
++        val visible = !mirrorShowing && (!isKeyguard || (shadeTouchable && awake))
++        val becameVisible = visible && !view.isVisible
++        view.isVisible = visible
++        if (becameVisible) {
 +            brightnessToAlpha()
++            alphaAnimator.cancel()
 +            alphaAnimator.start()
 +        }
-+        updateLayout()
 +    }
 +
 +    private fun updateLayout() {
@@ -146,14 +200,35 @@ index e670fe7d7..5e8d60770 100644
      private suspend fun listenForBrightnessMirror(scope: CoroutineScope): Job {
          return scope.launch {
              brightnessMirrorShowingInteractor.isShowing.collect {
-@@ -205,6 +254,8 @@ class UdfpsHelper(
+-                view.isVisible = !it
++                mirrorShowing = it
++                updateVisibility()
+             }
+         }
+     }
+@@ -205,12 +278,17 @@ class UdfpsHelper(
      private suspend fun listenForShadeTouchability(scope: CoroutineScope): Job {
          return scope.launch {
              shadeInteractor.isShadeTouchable.collect {
+-                view.isVisible = it
+-                if (view.isVisible) {
+-                    brightnessToAlpha()
+-                    alphaAnimator.cancel()
+-                    alphaAnimator.start()
+-                }
 +                shadeTouchable = it
-+                if (aodPressed) return@collect
-                 view.isVisible = it
-                 if (view.isVisible) {
-                     brightnessToAlpha()
++                updateVisibility()
++            }
++        }
++    }
++
++    private suspend fun listenForWakefulness(scope: CoroutineScope): Job {
++        return scope.launch {
++            isAwake.collect {
++                awake = it
++                updateVisibility()
+             }
+         }
+     }
 -- 
 2.43.0

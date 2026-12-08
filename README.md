@@ -55,7 +55,17 @@ Proprietary files are not hosted in this project. Start from the
 (`lineage-23.2`) in `vendor/samsung/sm8550-common`, replace the files in
 `tools/x810-blobs.txt` with the ones from an X810XXS6EZI2 firmware dump (using
 `device/samsung/sm8550-common/extract-files.py` so the fixups are applied), and
-apply `tools/vendor-sm8550-common-x810.patch`. Then:
+apply `tools/vendor-sm8550-common-x810.patch`.
+
+Apply the SystemUI fix that keeps the whole screen from flashing at full
+brightness on the always-on display (on entering it and when pressing the
+fingerprint sensor):
+
+```sh
+git -C frameworks/base am /path/to/x810-lineage/tools/frameworks-base-udfps-aod-dim.patch
+```
+
+Then:
 
 ```sh
 source build/envsetup.sh

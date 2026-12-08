@@ -1,0 +1,234 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: hychian <16507059+hychian@users.noreply.github.com>
+Date: Tue, 08 Dec 2026 15:00:26 +0000
+Subject: [PATCH] SystemUI: udfps: Fix full-screen HBM flashes on AOD
+
+On Samsung optical UDFPS the framework dim layer carries the finger mask
+z-order, so the whole panel switches to HBM whenever it is visible.
+
+- Pressing the sensor on AOD lit up the whole screen: the dim layer is
+  hidden there because the shade is not touchable. Show it at a fixed 0.9
+  alpha until the finger is lifted, leaving some light for the sensor.
+- Going to sleep flashed the AOD screen at HBM for about a second: the
+  brightness mirror listener made the dim layer visible when it was
+  attached, and shade touchability lags behind the sleep transition. Only
+  show the dim layer on keyguard while awake and the shade is touchable.
+---
+ .../systemui/biometrics/UdfpsController.java       |  4 +
+ .../systemui/biometrics/UdfpsControllerOverlay.kt  | 12 ++-
+ .../com/android/systemui/biometrics/UdfpsHelper.kt | 92 ++++++++++++++++++++--
+ 3 files changed, 100 insertions(+), 8 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsController.java b/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsController.java
+index c906e6594..e4532c75e 100644
+--- a/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsController.java
++++ b/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsController.java
+@@ -1109,6 +1109,7 @@ public class UdfpsController implements DozeReceiver, Dumpable {
+             mDeviceEntryFaceAuthInteractor.onUdfpsSensorTouched();
+         }
+         mOnFingerDown = true;
++        mOverlay.onFingerDown(isAod);
+         mFingerprintManager.onPointerDown(requestId, mSensorProps.sensorId, pointerId, x, y,
+                 minor, major, orientation, time, gestureStart, isAod);
+         Trace.endAsyncSection("UdfpsController.e2e.onPointerDown", 0);
+@@ -1162,6 +1163,9 @@ public class UdfpsController implements DozeReceiver, Dumpable {
+         if (mOnFingerDown) {
+             mFingerprintManager.onPointerUp(requestId, mSensorProps.sensorId, pointerId, x,
+                     y, minor, major, orientation, time, gestureStart, isAod);
++            if (mOverlay != null) {
++                mOverlay.onFingerUp();
++            }
+             if (isOptical()) {
+                 for (Callback cb : mCallbacks) {
+                     cb.onFingerUp();
+diff --git a/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsControllerOverlay.kt b/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsControllerOverlay.kt
+index a80a96dc5..c1069db8e 100644
+--- a/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsControllerOverlay.kt
++++ b/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsControllerOverlay.kt
+@@ -126,7 +126,7 @@ constructor(
+ 
+     private val udfpsHelper: UdfpsHelper? = if (useFrameworkDimming) {
+         UdfpsHelper(context, windowManager, shadeInteractor, requestReason,
+-                brightnessMirrorShowingInteractor)
++                brightnessMirrorShowingInteractor, powerInteractor.isAwake)
+     } else {
+         null
+     }
+@@ -336,6 +336,16 @@ constructor(
+         return wasShowing
+     }
+ 
++    /** Called when a finger touches the sensor, before the HAL is notified. */
++    fun onFingerDown(isAod: Boolean) {
++        udfpsHelper?.onFingerDown(isAod)
++    }
++
++    /** Called when the finger leaves the sensor. */
++    fun onFingerUp() {
++        udfpsHelper?.onFingerUp()
++    }
++
+     /** Cancel this request. */
+     fun cancel() {
+         try {
+diff --git a/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsHelper.kt b/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsHelper.kt
+index e670fe7d7..33578d633 100644
+--- a/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsHelper.kt
++++ b/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsHelper.kt
+@@ -36,10 +36,14 @@ import com.android.systemui.settings.brightness.domain.interactor.BrightnessMirr
+ import com.android.systemui.shade.domain.interactor.ShadeInteractor
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.Job
++import kotlinx.coroutines.flow.Flow
+ import kotlinx.coroutines.launch
+ 
+ private const val TAG = "UdfpsHelper"
+ 
++// Dim layer alpha while the sensor is pressed on AOD.
++private const val AOD_PRESS_ALPHA = 0.9f
++
+ /**
+  * Facilitates implementations that use GHBM where dim layer
+  * and pressed icon aren't controlled by kernel
+@@ -51,6 +55,7 @@ class UdfpsHelper(
+     private val shadeInteractor: ShadeInteractor,
+     @RequestReason val requestReason: Int,
+     private val brightnessMirrorShowingInteractor: BrightnessMirrorShowingInteractor,
++    private val isAwake: Flow<Boolean>,
+     private var view: View = View(context).apply {
+         setBackgroundColor(Color.BLACK)
+         visibility = View.GONE
+@@ -59,6 +64,15 @@ class UdfpsHelper(
+     private val displayManager = context.getSystemService(DisplayManager::class.java)!!
+     private val isKeyguard = requestReason == REASON_AUTH_KEYGUARD
+ 
++    // Last value of ShadeInteractor.isShadeTouchable (false while on AOD).
++    private var shadeTouchable = false
++    // Last value of PowerInteractor.isAwake (false as soon as the device starts going to sleep).
++    private var awake = false
++    // Last value of BrightnessMirrorShowingInteractor.isShowing.
++    private var mirrorShowing = false
++    // True while a finger is on the sensor and the dim layer is forced on AOD.
++    private var aodPressed = false
++
+     private val currentBrightness: Float get() =
+         displayManager.getBrightness(Display.DEFAULT_DISPLAY)
+     private val minBrightness: Float = context.resources
+@@ -149,6 +163,9 @@ class UdfpsHelper(
+     // While it's possible to operate with floats, the dimming array was made by referencing
+     // brightness_alpha_lut array from the kernel. This provides a comparable array.
+     private fun brightnessToAlpha() {
++        // Keep the AOD press alpha while the finger is down on AOD.
++        if (aodPressed) return
++
+         val adjustedBrightness =
+             (currentBrightness.coerceIn(minBrightness, maxBrightness) * maxPanelBrightness).toInt()
+ 
+@@ -174,6 +191,7 @@ class UdfpsHelper(
+     }
+ 
+     fun removeDimLayer() {
++        aodPressed = false
+         windowManager.removeView(view)
+         displayManager.unregisterDisplayListener(displayListener)
+     }
+@@ -185,6 +203,7 @@ class UdfpsHelper(
+ 
+                 if (isKeyguard) {
+                     listenForShadeTouchability(this)
++                    listenForWakefulness(this)
+                 }
+             }
+         }
+@@ -194,10 +213,64 @@ class UdfpsHelper(
+         }
+     }
+ 
++    /**
++     * On AOD the dim layer is hidden because the shade is not touchable, but pressing the
++     * sensor still makes the panel switch to global HBM (finger mask). Without the dim
++     * layer the whole AOD screen lights up, so make it nearly opaque while the finger is
++     * down. A little light is let through so the optical sensor still gets enough.
++     */
++    fun onFingerDown(isAod: Boolean) {
++        if (!isKeyguard || !isAod || aodPressed) return
++
++        aodPressed = true
++        alphaAnimator.cancel()
++        view.alpha = AOD_PRESS_ALPHA
++        dimLayoutParams.alpha = AOD_PRESS_ALPHA
++        view.isVisible = true
++        updateLayout()
++    }
++
++    fun onFingerUp() {
++        if (!aodPressed) return
++
++        aodPressed = false
++        // Re-evaluate from hidden so the alpha goes back to the brightness-based value.
++        view.isVisible = false
++        updateVisibility()
++        updateLayout()
++    }
++
++    /**
++     * The dim layer carries the finger mask z-order, so the panel goes to global HBM whenever
++     * it is visible. On keyguard only show it while awake: shade touchability lags behind
++     * when going to sleep, which flashed the whole AOD screen at HBM for about a second.
++     */
++    private fun updateVisibility() {
++        if (aodPressed) return
++
++        val visible = !mirrorShowing && (!isKeyguard || (shadeTouchable && awake))
++        val becameVisible = visible && !view.isVisible
++        view.isVisible = visible
++        if (becameVisible) {
++            brightnessToAlpha()
++            alphaAnimator.cancel()
++            alphaAnimator.start()
++        }
++    }
++
++    private fun updateLayout() {
++        try {
++            windowManager.updateViewLayout(view, dimLayoutParams)
++        } catch (e: IllegalArgumentException) {
++            Log.e(TAG, "View not attached to WindowManager", e)
++        }
++    }
++
+     private suspend fun listenForBrightnessMirror(scope: CoroutineScope): Job {
+         return scope.launch {
+             brightnessMirrorShowingInteractor.isShowing.collect {
+-                view.isVisible = !it
++                mirrorShowing = it
++                updateVisibility()
+             }
+         }
+     }
+@@ -205,12 +278,17 @@ class UdfpsHelper(
+     private suspend fun listenForShadeTouchability(scope: CoroutineScope): Job {
+         return scope.launch {
+             shadeInteractor.isShadeTouchable.collect {
+-                view.isVisible = it
+-                if (view.isVisible) {
+-                    brightnessToAlpha()
+-                    alphaAnimator.cancel()
+-                    alphaAnimator.start()
+-                }
++                shadeTouchable = it
++                updateVisibility()
++            }
++        }
++    }
++
++    private suspend fun listenForWakefulness(scope: CoroutineScope): Job {
++        return scope.launch {
++            isAwake.collect {
++                awake = it
++                updateVisibility()
+             }
+         }
+     }
+-- 
+2.43.0

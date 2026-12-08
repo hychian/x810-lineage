@@ -1,20 +1,19 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: hychian <hychian@users.noreply.github.com>
-Date: Tue, 08 Dec 2026 14:01:28 +0000
-Subject: [PATCH] SystemUI: udfps: Keep the dim layer opaque while pressing the
- sensor on AOD
+Date: Tue, 08 Dec 2026 14:57:40 +0000
+Subject: [PATCH] SystemUI: udfps: Darken the dim layer while pressing the sensor
+ on AOD
 
 On Samsung optical UDFPS a finger on the sensor switches the whole panel
 to HBM (finger mask). The framework dim layer is hidden on AOD because the
 shade is not touchable, so the whole AOD screen lit up while the finger
-was down. Make the dim layer opaque until the finger is lifted; the sensor
-is lit by the panel's self-mask green circle.
-
+was down. Show the dim layer at a fixed 0.9 alpha until the finger is
+lifted, leaving some light for the optical sensor.
 ---
  .../systemui/biometrics/UdfpsController.java       |  4 ++
  .../systemui/biometrics/UdfpsControllerOverlay.kt  | 10 +++++
- .../com/android/systemui/biometrics/UdfpsHelper.kt | 48 ++++++++++++++++++++++
- 3 files changed, 62 insertions(+)
+ .../com/android/systemui/biometrics/UdfpsHelper.kt | 51 ++++++++++++++++++++++
+ 3 files changed, 65 insertions(+)
 
 diff --git a/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsController.java b/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsController.java
 index c906e6594..e4532c75e 100644
@@ -60,32 +59,42 @@ index a80a96dc5..bd8bfd39e 100644
      fun cancel() {
          try {
 diff --git a/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsHelper.kt b/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsHelper.kt
-index e670fe7d7..3c5d4a67c 100644
+index e670fe7d7..5e8d60770 100644
 --- a/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsHelper.kt
 +++ b/packages/SystemUI/src/com/android/systemui/biometrics/UdfpsHelper.kt
-@@ -59,6 +59,11 @@ class UdfpsHelper(
+@@ -40,6 +40,9 @@ import kotlinx.coroutines.launch
+ 
+ private const val TAG = "UdfpsHelper"
+ 
++// Dim layer alpha while the sensor is pressed on AOD.
++private const val AOD_PRESS_ALPHA = 0.9f
++
+ /**
+  * Facilitates implementations that use GHBM where dim layer
+  * and pressed icon aren't controlled by kernel
+@@ -59,6 +62,11 @@ class UdfpsHelper(
      private val displayManager = context.getSystemService(DisplayManager::class.java)!!
      private val isKeyguard = requestReason == REASON_AUTH_KEYGUARD
  
 +    // Last value of ShadeInteractor.isShadeTouchable (false while on AOD).
 +    private var shadeTouchable = false
-+    // True while a finger is on the sensor and the dim layer is forced opaque on AOD.
++    // True while a finger is on the sensor and the dim layer is forced on AOD.
 +    private var aodPressed = false
 +
      private val currentBrightness: Float get() =
          displayManager.getBrightness(Display.DEFAULT_DISPLAY)
      private val minBrightness: Float = context.resources
-@@ -149,6 +154,9 @@ class UdfpsHelper(
+@@ -149,6 +157,9 @@ class UdfpsHelper(
      // While it's possible to operate with floats, the dimming array was made by referencing
      // brightness_alpha_lut array from the kernel. This provides a comparable array.
      private fun brightnessToAlpha() {
-+        // Keep the dim layer opaque while the finger is down on AOD.
++        // Keep the AOD press alpha while the finger is down on AOD.
 +        if (aodPressed) return
 +
          val adjustedBrightness =
              (currentBrightness.coerceIn(minBrightness, maxBrightness) * maxPanelBrightness).toInt()
  
-@@ -174,6 +182,7 @@ class UdfpsHelper(
+@@ -174,6 +185,7 @@ class UdfpsHelper(
      }
  
      fun removeDimLayer() {
@@ -93,23 +102,23 @@ index e670fe7d7..3c5d4a67c 100644
          windowManager.removeView(view)
          displayManager.unregisterDisplayListener(displayListener)
      }
-@@ -194,6 +203,43 @@ class UdfpsHelper(
+@@ -194,6 +206,43 @@ class UdfpsHelper(
          }
      }
  
 +    /**
 +     * On AOD the dim layer is hidden because the shade is not touchable, but pressing the
 +     * sensor still makes the panel switch to global HBM (finger mask). Without the dim
-+     * layer the whole AOD screen lights up, so make it opaque while the finger is down;
-+     * the sensor itself is lit by the panel's self-mask green circle.
++     * layer the whole AOD screen lights up, so make it nearly opaque while the finger is
++     * down. A little light is let through so the optical sensor still gets enough.
 +     */
 +    fun onFingerDown(isAod: Boolean) {
 +        if (!isKeyguard || !isAod || aodPressed) return
 +
 +        aodPressed = true
 +        alphaAnimator.cancel()
-+        view.alpha = 1f
-+        dimLayoutParams.alpha = 1f
++        view.alpha = AOD_PRESS_ALPHA
++        dimLayoutParams.alpha = AOD_PRESS_ALPHA
 +        view.isVisible = true
 +        updateLayout()
 +    }
@@ -137,7 +146,7 @@ index e670fe7d7..3c5d4a67c 100644
      private suspend fun listenForBrightnessMirror(scope: CoroutineScope): Job {
          return scope.launch {
              brightnessMirrorShowingInteractor.isShowing.collect {
-@@ -205,6 +251,8 @@ class UdfpsHelper(
+@@ -205,6 +254,8 @@ class UdfpsHelper(
      private suspend fun listenForShadeTouchability(scope: CoroutineScope): Job {
          return scope.launch {
              shadeInteractor.isShadeTouchable.collect {

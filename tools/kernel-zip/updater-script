@@ -3,6 +3,12 @@ assert(getprop("ro.product.device") == "gts9pwifi" || getprop("ro.build.product"
 ui_print(" ");
 ui_print("Kernel-only package for LineageOS 23.2 (gts9pwifi)");
 ui_print(" ");
+# This package does not write init_boot.  If the boot partitions hold another
+# system's images (Fedora in dual boot), writing only part of them would leave
+# a set that starts neither system: refuse unless boot has a 5.15 kernel.
+ui_print("Checking that LineageOS is the installed boot set...");
+run_program("/sbin/sh", "-c", "dd if=/dev/block/bootdevice/by-name/boot bs=4194304 count=16 2>/dev/null | grep -aq 'Linux version 5\\.15\\.'") == 0 ||
+  abort("E3005: boot does not hold a LineageOS kernel (another system's boot set?). Boot LineageOS once, then flash this package.");
 show_progress(0.100000, 0);
 assert(update_dynamic_partitions(package_extract_file("dynamic_partitions_op_list")));
 
